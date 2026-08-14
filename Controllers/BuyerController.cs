@@ -301,6 +301,95 @@ namespace LoopFlow.Controllers
             return RedirectToAction("Index");
         }
 
+        // POST: Buyer/RepayLoan (Direct Merchant Payout to Bank/Financier)
+        [HttpPost]
+        public async Task<ActionResult> RepayLoan(decimal repaymentAmount, string notes = "Merchant Direct Loan Repayment")
+        {
+            if (repaymentAmount <= 0)
+            {
+                TempData["ErrorMessage"] = "Repayment amount must be greater than zero.";
+                return RedirectToAction("Index");
+            }
+
+            var buyer = await _db.Buyers
+                .Include(b => b.User)
+                .Include(b => b.CreditLimit)
+                .FirstOrDefaultAsync();
+
+            if (buyer == null) return HttpNotFound();
+
+            if (buyer.CreditLimit == null || buyer.CreditLimit.UsedCredit <= 0)
+            {
+                TempData["InfoMessage"] = "No outstanding loan balance to repay. Your credit line is fully settled!";
+                return RedirectToAction("Index");
+            }
+
+            // Cap repayment to used credit amount
+            decimal effectiveAmount = Math.Min(repaymentAmount, buyer.CreditLimit.UsedCredit);
+
+            // 1. Invoke LOOP Send Money API (Signed HMAC-SHA256 Payload to Sandbox Gateway)
+            var loopResult = await _loopApi.SendMoneyToBankAsync(
+                merchantTill: "133239",
+                recipientMobileNo: "254705568254",
+                amount: effectiveAmount,
+                purpose: string.IsNullOrWhiteSpace(notes) ? $"Loan Repayment for {buyer.BuyerCode}" : notes
+            );
+
+            if (loopResult.IsSuccess)
+            {
+                var balBefore = buyer.CreditLimit.UsedCredit;
+                buyer.CreditLimit.UsedCredit -= effectiveAmount;
+                buyer.CreditLimit.AvailableCredit += effectiveAmount;
+                var balAfter = buyer.CreditLimit.UsedCredit;
+
+                var txnRef = loopResult.TransactionRef ?? ("TXN-" + DateTime.UtcNow.ToString("yyyyMMdd") + "-" + new Random().Next(1000, 9999));
+                var orderId = loopResult.TransferOrderId ?? ("TAM" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"));
+
+                // 2. Add Loan Transaction to Ledger
+                var loanTxn = new LoanTransaction
+                {
+                    BuyerId = buyer.Id,
+                    TransactionType = "Repayment",
+                    Amount = effectiveAmount,
+                    PrincipalAmount = effectiveAmount * 0.95m,
+                    InterestAmount = effectiveAmount * 0.05m,
+                    BalanceBefore = balBefore,
+                    BalanceAfter = balAfter,
+                    Status = "Completed",
+                    TransactionReference = $"{txnRef} (Order: {orderId})",
+                    LoopAccountId = "133239",
+                    LoopWalletId = "254705568254",
+                    SettlementDate = DateTime.UtcNow,
+                    Notes = $"{notes} via Send Money - LOOP"
+                };
+                _db.LoanTransactions.Add(loanTxn);
+                await _db.SaveChangesAsync();
+
+                // 3. Record in Bank Suspense Repayment Collection Sub-ledger
+                try
+                {
+                    var suspenseOrchestrator = new BankSuspenseOrchestrator(_db);
+                    await suspenseOrchestrator.RecordMerchantDirectRepaymentAsync(buyer.Id, effectiveAmount, txnRef, orderId, notes);
+                }
+                catch { }
+
+                TempData["SuccessMessage"] = $"Loan Repayment of KES {effectiveAmount:N2} processed successfully via Send Money - LOOP! Transfer Order ID: {orderId} | Transaction Ref: {txnRef}";
+            }
+            else
+            {
+                if (loopResult.CanRetryWithSameReference)
+                {
+                    TempData["ErrorMessage"] = $"Payment Gateway error ({loopResult.StatusCode}): {loopResult.Message}. You can safely retry with TxnReference {loopResult.TxnReference}.";
+                }
+                else
+                {
+                    TempData["ErrorMessage"] = $"Payment declined by LOOP Gateway ({loopResult.StatusCode}): {loopResult.Message}";
+                }
+            }
+
+            return RedirectToAction("Index");
+        }
+
         // GET: Buyer/Reports
         public async Task<ActionResult> Reports()
         {

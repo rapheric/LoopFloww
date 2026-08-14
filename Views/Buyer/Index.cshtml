@@ -64,6 +64,28 @@
         <!-- Main Content Area -->
         <div class="main-content-area">
 
+            @if (TempData["SuccessMessage"] != null)
+            {
+                <div class="alert alert-success alert-dismissible fade show mx-3 mt-3 mb-2 rounded-xl text-xs" role="alert">
+                    <i class="bi bi-check-circle-fill me-1"></i> @TempData["SuccessMessage"]
+                    <button type="button" class="btn-close text-xs" data-bs-dismiss="alert" aria-label="Close"></button>
+                </div>
+            }
+            @if (TempData["ErrorMessage"] != null)
+            {
+                <div class="alert alert-danger alert-dismissible fade show mx-3 mt-3 mb-2 rounded-xl text-xs" role="alert">
+                    <i class="bi bi-exclamation-triangle-fill me-1"></i> @TempData["ErrorMessage"]
+                    <button type="button" class="btn-close text-xs" data-bs-dismiss="alert" aria-label="Close"></button>
+                </div>
+            }
+            @if (TempData["InfoMessage"] != null)
+            {
+                <div class="alert alert-info alert-dismissible fade show mx-3 mt-3 mb-2 rounded-xl text-xs" role="alert">
+                    <i class="bi bi-info-circle-fill me-1"></i> @TempData["InfoMessage"]
+                    <button type="button" class="btn-close text-xs" data-bs-dismiss="alert" aria-label="Close"></button>
+                </div>
+            }
+
             <!-- HOME TAB -->
             <div class="tab-content active" id="home-tab">
 
@@ -379,17 +401,62 @@
 
                 <!-- Loan Repayment Status & Automated Sweep Tracker -->
                 <div class="bg-white rounded-xl border border-gray-100 p-3 mb-3 shadow-sm">
-                    <h3 class="text-xs font-semibold text-gray-800 mb-2">Loan Repayment & Automated Sales Sweep</h3>
-                    <div class="grid grid-cols-2 gap-2 text-xs">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h3 class="text-xs font-semibold text-gray-800 my-0">Loan Repayment & Automated Sales Sweep</h3>
+                        <span class="badge bg-green-50 text-green-700 border border-green-200 text-[10px]"><i class="bi bi-shield-check me-1"></i>HMAC-SHA256 Signed</span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2 text-xs mb-3">
                         <div class="p-2 bg-gray-50 rounded">
-                            <span class="text-gray-400 text-[10px] block">Outstanding Balance</span>
-                            <span class="font-semibold text-gray-900 text-sm">KES @string.Format("{0:N0}", usedCredit)</span>
+                            <span class="text-gray-400 text-[10px] block">Outstanding Loan Balance</span>
+                            <span class="font-semibold text-red-600 text-sm">KES @string.Format("{0:N2}", usedCredit)</span>
                         </div>
                         <div class="p-2 bg-gray-50 rounded">
                             <span class="text-gray-400 text-[10px] block">Daily Sweep Mechanism</span>
-                            <span class="font-semibold text-green-600 text-sm">30% Sales Deduction</span>
+                            <span class="font-semibold text-green-600 text-sm">30% Auto-Deduction</span>
                         </div>
                     </div>
+
+                    <!-- Direct Loan Repayment Form via Send Money - LOOP -->
+                    @if (usedCredit > 0)
+                    {
+                        <div class="border-t border-gray-100 pt-2.5">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="text-[11px] font-bold text-gray-700">
+                                    <i class="bi bi-send-fill text-primary me-1"></i> Make Direct Loan Repayment to Bank
+                                </span>
+                                <span class="text-[10px] text-muted">Rail: <strong>Send Money - LOOP</strong></span>
+                            </div>
+                            
+                            @using (Html.BeginForm("RepayLoan", "Buyer", FormMethod.Post, new { @class = "row g-2 align-items-end" }))
+                            {
+                                <div class="col-6">
+                                    <label class="form-label text-[10px] text-gray-500 mb-0.5">Amount (KES)</label>
+                                    <div class="input-group input-group-sm">
+                                        <span class="input-group-text text-[11px] bg-light">KES</span>
+                                        <input type="number" step="0.01" min="1" max="@usedCredit" name="repaymentAmount" value="@(Math.Min(10000m, usedCredit))" class="form-control text-xs font-semibold" required />
+                                    </div>
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label text-[10px] text-gray-500 mb-0.5">Payment Note</label>
+                                    <input type="text" name="notes" value="Loan Repayment - Invoice settlement" class="form-control form-control-sm text-xs" />
+                                </div>
+                                <div class="col-12 mt-2 d-flex justify-content-between align-items-center">
+                                    <span class="text-[10px] text-gray-400">
+                                        Till: <code>133239</code> &rarr; Bank Wallet: <code>254705568254</code>
+                                    </span>
+                                    <button type="submit" class="btn btn-sm btn-primary px-3 py-1 text-xs font-bold shadow-sm">
+                                        <i class="bi bi-arrow-up-right-circle me-1"></i> Repay Financier
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="p-2 bg-green-50 rounded text-center text-green-700 text-xs font-medium">
+                            <i class="bi bi-check-circle-fill me-1"></i> All trade financing facilities are fully settled!
+                        </div>
+                    }
                 </div>
 
                 <!-- Loan Transactions & Repayment Ledger -->

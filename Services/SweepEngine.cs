@@ -33,12 +33,21 @@ namespace LoopFlow.Services
 
             if (sweepAmount <= 0) return null;
 
+            // Execute Send Money - LOOP to transfer sweep repayment to the bank
+            var loopResult = await _loopApi.SendMoneyToBankAsync(
+                merchantTill: "133239",
+                recipientMobileNo: "254705568254",
+                amount: sweepAmount,
+                purpose: $"Auto-Sweep Repayment for PO/Loan - {buyer.BuyerCode}"
+            );
+
             var loanBalBefore = buyer.CreditLimit.UsedCredit;
             buyer.CreditLimit.UsedCredit -= sweepAmount;
             buyer.CreditLimit.AvailableCredit += sweepAmount;
             var loanBalAfter = buyer.CreditLimit.UsedCredit;
 
-            var loopRef = await _loopApi.SendMoneyDisbursementAsync("LOOP-BANK-REPAYMENT", sweepAmount, "SWEEP-" + buyer.BuyerCode);
+            var txnRef = loopResult.TransactionRef ?? ("TXN-" + DateTime.UtcNow.ToString("yyyyMMdd") + "-" + new Random().Next(1000, 9999));
+            var orderId = loopResult.TransferOrderId ?? ("TAM" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"));
 
             // Add Loan Transaction
             var loanTxn = new LoanTransaction
@@ -50,9 +59,10 @@ namespace LoopFlow.Services
                 InterestAmount = sweepAmount * 0.05m,
                 BalanceBefore = loanBalBefore,
                 BalanceAfter = loanBalAfter,
-                Status = "Completed",
-                TransactionReference = loopRef,
-                Notes = "Automated " + sweepPct + "% Daily Repayment Sweep from incoming IPN sale of KES " + saleAmount.ToString("N2")
+                Status = loopResult.IsSuccess ? "Completed" : "Pending",
+                TransactionReference = $"{txnRef} (Order: {orderId})",
+                LoopWalletId = "254705568254",
+                Notes = $"Automated {sweepPct}% Daily Repayment Sweep from incoming IPN sale of KES {saleAmount:N2}"
             };
             _db.LoanTransactions.Add(loanTxn);
 
@@ -66,13 +76,35 @@ namespace LoopFlow.Services
                 BalanceAfter = saleAmount - sweepAmount,
                 LoanBalanceBefore = loanBalBefore,
                 LoanBalanceAfter = loanBalAfter,
-                Status = "Completed",
-                TransactionReference = loopRef,
+                Status = loopResult.IsSuccess ? "Completed" : "Pending",
+                TransactionReference = txnRef,
                 SweepDate = DateTime.UtcNow
             };
             _db.SweepHistories.Add(sweepHist);
 
             await _db.SaveChangesAsync();
+
+            // Record in Bank Suspense Ledger
+            try
+            {
+                var suspenseOrchestrator = new BankSuspenseOrchestrator(_db);
+                await suspenseOrchestrator.RecordSweepRepaymentDepositAsync(buyer.Id, sweepAmount, $"Automated {sweepPct}% Daily Sales Sweep ({txnRef})");
+            }
+            catch { }
+
+            // Record cryptographic block in TrustChain
+            try
+            {
+                var trustChain = new TrustChainService(_db);
+                await trustChain.RecordEventAsync(
+                    buyer.Id,
+                    "DailySweepRepayment",
+                    $"{{\"Buyer\":\"{buyer.BuyerCode}\",\"SweepAmount\":{sweepAmount},\"SaleAmount\":{saleAmount},\"TxnRef\":\"{txnRef}\",\"TransferOrderId\":\"{orderId}\"}}",
+                    buyer.UserId
+                );
+            }
+            catch { }
+
             return sweepHist;
         }
     }

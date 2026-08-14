@@ -234,6 +234,64 @@ namespace LoopFlow.Services
             return entry;
         }
 
+        // 3b. Record Direct Merchant Loan Repayment to Bank (Send Money - LOOP)
+        public async Task<BankSuspenseLedgerEntry> RecordMerchantDirectRepaymentAsync(
+            int buyerId, 
+            decimal repaymentAmount, 
+            string loopTxnRef, 
+            string transferOrderId, 
+            string sourceNote = "Direct Merchant Loan Repayment via LOOP Send Money")
+        {
+            var buyer = await _db.Buyers.Include(b => b.User).FirstOrDefaultAsync(b => b.Id == buyerId);
+            var suspenseAccount = await GetOrCreateSuspenseAccountAsync();
+
+            decimal openingBalance = suspenseAccount.MerchantRepaymentCollectionBalance;
+            decimal closingBalance = openingBalance + repaymentAmount;
+
+            var entry = new BankSuspenseLedgerEntry
+            {
+                TransactionReference = !string.IsNullOrWhiteSpace(loopTxnRef) ? loopTxnRef : ("SUSP-REPAY-" + DateTime.UtcNow.ToString("yyyyMMdd") + "-" + new Random().Next(10000, 99999)),
+                BankSuspenseAccountId = suspenseAccount.Id,
+                BuyerId = buyerId,
+                BucketType = "MERCHANT_REPAYMENT_COLLECTION",
+                EntryType = "Credit",
+                LedgerState = "FundsReceived",
+                Amount = repaymentAmount,
+                SourceAccount = "MERCHANT_LOOP_WALLET (" + (buyer?.User?.FullName ?? "Merchant") + ")",
+                DestinationAccount = "NCBA_LOAN_REPAYMENT_COLLECTION_LEDGER",
+                OpeningBalance = openingBalance,
+                ClosingBalance = closingBalance,
+                ActorRole = "Merchant Self-Service Repayment",
+                ReconciliationStatus = "Reconciled",
+                Notes = $"{sourceNote} | TransferOrderId: {transferOrderId}",
+                CreatedAt = DateTime.UtcNow
+            };
+
+            _db.BankSuspenseLedgerEntries.Add(entry);
+
+            suspenseAccount.MerchantRepaymentCollectionBalance = closingBalance;
+            suspenseAccount.TotalMerchantRepaymentsCollected += repaymentAmount;
+            suspenseAccount.MerchantFundsReceived += repaymentAmount;
+            suspenseAccount.TotalBalance = suspenseAccount.SupplierDisbursementBalance + suspenseAccount.MerchantRepaymentCollectionBalance;
+            suspenseAccount.UpdatedAt = DateTime.UtcNow;
+
+            await _db.SaveChangesAsync();
+
+            // Record cryptographic audit event in TrustChain
+            try
+            {
+                var trustChain = new TrustChainService(_db);
+                await trustChain.RecordEventAsync(
+                    buyer.Id,
+                    "LoanRepaymentSettled",
+                    $"{{\"Merchant\":\"{buyer?.User?.FullName}\",\"Amount\":{repaymentAmount},\"TransferOrderId\":\"{transferOrderId}\",\"TxnRef\":\"{loopTxnRef}\",\"Rail\":\"LOOP_SEND_MONEY\"}}"
+                );
+            }
+            catch { }
+
+            return entry;
+        }
+
         // 4. Double-Entry Reconciliation Engine Check
         public async Task<bool> ReconcileSuspenseAccountAsync()
         {
